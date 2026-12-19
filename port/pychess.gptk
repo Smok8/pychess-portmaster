@@ -1,0 +1,47 @@
+# PyChess para gptokeyb (porter: Smok) - v1.3.1
+# GTK3 sin mando nativo: el parche PortMaster escucha teclas en la
+# ventana principal (cruceta = cursor de casilla, Return = elegir/mover,
+# Escape = cancelar, F6/F7 = panel, F8 = barras/pausa, F9 = menu,
+# F10 = deshacer, Ctrl+H = pista, Page_Up/Page_Down = historial).
+#
+# gptokeyb nombra por POSICION, no por rotulo: a=sur (rotulo B),
+# b=este (rotulo A), x=oeste (rotulo Y), y=norte (rotulo X).
+# Por eso va cruzado, para que el ROTULO mande:
+#   rotulo A (b) = Enter  -> elegir/mover, confirmar en menus
+#   rotulo B (a) = Esc    -> cancelar seleccion / atras
+#   rotulo X (y) = F10    -> deshacer jugada
+#   rotulo Y (x) = Ctrl+H -> pista (hint)
+#   L1/R1 = F6/F7 panel/foco panel (en partida) / foco ant-sig (fuera)
+#   L2/R2 = historial atras/adelante
+#   Cruceta y stick izquierdo = flechas (casilla / foco en menus)
+#   Stick derecho = cursor de raton (respaldo), R3 = clic izquierdo
+#   Select = F9 menu, Start = F8 barras/pausa
+#   Salir del port: Select+Start, o menu Partida > Quit
+back = f9
+start = f8
+a = esc
+b = enter
+x = h
+x = add_ctrl
+y = f10
+l1 = f6
+r1 = f7
+l2 = page_up
+r2 = page_down
+l3 = mouse_right
+r3 = mouse_left
+up = up
+down = down
+left = left
+right = right
+left_analog_up = up
+left_analog_down = down
+left_analog_left = left
+left_analog_right = right
+right_analog_up = mouse_movement_up
+right_analog_down = mouse_movement_down
+right_analog_left = mouse_movement_left
+right_analog_right = mouse_movement_right
+deadzone_triggers = 3000
+mouse_scale = 4096
+mouse_delay = 10

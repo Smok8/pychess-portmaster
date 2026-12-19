@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<gameList>
+  <game>
+    <path>./PyChess.sh</path>
+    <name>PyChess</name>
+    <desc>Ajedrez libre contra el motor integrado, en espanol, solo con mando. Cruceta mueve el cursor de casilla, A elige y mueve, B cancela, L1/R1 panel, Start pausa, Select menu.</desc>
+    <releasedate>20260101T000000</releasedate>
+    <developer>PyChess team</developer>
+    <publisher>PyChess team</publisher>
+    <genre>Board</genre>
+    <image>./pychess/cover.png</image>
+  </game>
+</gameList>

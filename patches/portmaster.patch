@@ -1,0 +1,1029 @@
+--- a/lib/pychess/Main.py
++++ b/lib/pychess/Main.py
+@@ -16,7 +16,7 @@
+ 
+ from pychess.System.Log import log
+ from pychess.System import conf, uistuff, prefix
+-from pychess.Utils.const import HINT, NAME, SPY, NORMALCHESS
++from pychess.Utils.const import HINT, NAME, SPY, NORMALCHESS, PAUSED, RUNNING
+ from pychess.Utils.checkversion import isgit, checkversion
+ from pychess.Utils.IconLoader import get_pixbuf
+ from pychess.widgets import enginesDialog, newGameDialog
+@@ -27,7 +27,6 @@
+ from pychess.widgets import gamewidget
+ from pychess.widgets.analyzegameDialog import AnalyzeGameDialog
+ from pychess.widgets import preferencesDialog, gameinfoDialog, playerinfoDialog
+-from pychess.widgets.TaskerManager import internet_game_tasker
+ from pychess.widgets.RecentChooser import recent_menu, recent_manager
+ from pychess.widgets.prompttext import getUserTextDialog
+ from pychess.Players.engineNest import discoverer
+@@ -109,7 +108,157 @@
+                         persp.getheadbook().set_current_page((page_num + 1) % pagecount)
+                         return True
+ 
++        # PortMaster (Smok) v1.3: teclas que manda gptokeyb.
++        # F6/F7 = L1/R1, F8 = Start, F9 = Select, F10 = X, Ctrl+H = Y,
++        # Page_Up/Page_Down = L2/R2, Return = A, Escape = B, flechas.
++        # El probador en hardware: los botones GTK se sombreaban (foco) pero
++        # A no los pulsaba: Return en GTK solo activa el boton por
++        # defecto, el enfocado se pulsa con Espacio. Por eso A aqui
++        # pulsa explicitamente el control enfocado fuera del tablero.
++        keyname_pm = Gdk.keyval_name(event.keyval)
+         gmwidg = persp.cur_gmwidg()
++        in_game = (
++            gmwidg is not None
++            and perspective_manager.current_perspective is not None
++            and perspective_manager.current_perspective.name == "games"
++        )
++        main_window = gamewidget.getWidgets()["main_window"]
++        focus = main_window.get_focus()
++        menubar = gamewidget.getWidgets()["menubar1"]
++        menu_open = menubar.get_visible() and isinstance(
++            focus, (Gtk.MenuBar, Gtk.MenuItem, Gtk.Menu)
++        )
++        if keyname_pm in ("F6", "F7"):
++            step = 1 if keyname_pm == "F7" else -1
++            if in_game and not menu_open:
++                self._pm_panel_key(step)
++            else:
++                # Fuera de partida L1/R1 = foco anterior/siguiente
++                # (antes cambiaba de perspectiva y parecia "otra vista").
++                self._pm_focus_cycle(window, step)
++            return True
++        if keyname_pm == "F8":
++            # Start: en partida pausa/reanuda el reloj y muestra barras;
++            # fuera, muestra/oculta barras.
++            if in_game:
++                self._pm_pause_toggle(gmwidg)
++                self._pm_toggle_bars(show=True)
++            else:
++                self._pm_toggle_bars()
++            return True
++        if keyname_pm == "F9":
++            self._pm_toggle_bars(show=True)
++            menubar.select_first(False)
++            return True
++        if keyname_pm == "F10":
++            # X: deshacer en partida; fuera, nada (que no abra el menu
++            # GTK, F10 es su acelerador).
++            if in_game and not menu_open:
++                try:
++                    item = gamewidget.getWidgets()["undo1"]
++                except Exception:
++                    item = None
++                if item is not None and item.get_sensitive():
++                    item.activate()
++            return True
++        if keyname_pm in ("Page_Up", "Page_Down", "comma", "period"):
++            # L2/R2 historial. Page_Up/Down en vez de coma/punto: en
++            # hardware coma/punto no llegaban (layout) y no hacian nada.
++            step = -1 if keyname_pm in ("Page_Up", "comma") else 1
++            if in_game and not menu_open and self._pm_in_sidepanel(focus):
++                self._pm_cycle_panel_tabs(step)
++            elif in_game and not menu_open:
++                if step < 0:
++                    gmwidg.board.view.showPrev()
++                else:
++                    gmwidg.board.view.showNext()
++            else:
++                # Fuera de partida L2/R2 cambia de pestana principal
++                # (Bienvenida/Partidas/ICS), que tampoco se podia navegar.
++                self._pm_cycle_main_tabs(step)
++            return True
++        if keyname_pm in ("h", "H") and (
++            event.get_state() & Gdk.ModifierType.CONTROL_MASK
++        ):
++            # Y: pista con feedback visible (antes silencio si el
++            # analizador no estaba listo).
++            if in_game and not menu_open:
++                try:
++                    item = gamewidget.getWidgets()["hint_mode"]
++                except Exception:
++                    item = None
++                if item is not None and item.get_sensitive():
++                    item.set_active(not item.get_active())
++                else:
++                    gmwidg.showMessage(
++                        "Pista no disponible todavía: activa el analizador "
++                        "en Select → Ver → Pista."
++                    )
++            return True
++        if not in_game and not menu_open:
++            # Bienvenida y pantallas sin tablero: foco de verdad.
++            if event.keyval in upkeys:
++                self._pm_focus_cycle(window, -1)
++                return True
++            if event.keyval in downkeys:
++                self._pm_focus_cycle(window, 1)
++                return True
++            if event.keyval in leftkeys:
++                if self._pm_adjust_focused(focus, -1):
++                    return True
++                self._pm_focus_cycle(window, -1)
++                return True
++            if event.keyval in rightkeys:
++                if self._pm_adjust_focused(focus, 1):
++                    return True
++                self._pm_focus_cycle(window, 1)
++                return True
++            if keyname_pm in ("Return", "KP_Enter", "space"):
++                if self._pm_activate_focused(focus):
++                    return True
++            if keyname_pm == "Escape":
++                # B fuera de partida: oculta barras si estan; si no, nada.
++                if menubar.get_visible():
++                    self._pm_toggle_bars(show=False)
++                return True
++        if in_game and not menu_open:
++            if self._pm_in_sidepanel(focus):
++                # Foco dentro del panel: cruceta/A mandan en el panel,
++                # B vuelve al tablero.
++                if keyname_pm == "Escape":
++                    gmwidg.board.grab_focus()
++                    gmwidg.board.pad_show_cursor()
++                    return True
++                if keyname_pm in ("Return", "KP_Enter", "space"):
++                    if self._pm_activate_focused(focus):
++                        return True
++                if event.keyval in upkeys + downkeys:
++                    self._pm_focus_cycle(
++                        window, -1 if event.keyval in upkeys else 1
++                    )
++                    return True
++                return False
++            if not isinstance(focus, (Gtk.Entry, Gtk.ComboBox, Gtk.SpinButton)):
++                board = gmwidg.board
++                if event.keyval in leftkeys:
++                    return board.pad_move(-1, 0)
++                if event.keyval in rightkeys:
++                    return board.pad_move(1, 0)
++                if event.keyval in upkeys:
++                    return board.pad_move(0, 1)
++                if event.keyval in downkeys:
++                    return board.pad_move(0, -1)
++                if keyname_pm in ("Return", "KP_Enter"):
++                    return board.pad_activate()
++                if keyname_pm == "Escape":
++                    if board.pad_cancel():
++                        return True
++                    # B sin seleccion: primero cierra panel/barras.
++                    if self._pm_sidepanels_visible():
++                        self._pm_set_sidepanels(False)
++                    elif menubar.get_visible():
++                        self._pm_toggle_bars(show=False)
++                    return True
+         if gmwidg is not None:
+             # Let default handler work if typing inside entry widgets
+             current_focused_widget = gamewidget.getWidgets()["main_window"].get_focus()
+@@ -161,6 +310,244 @@
+ 
+             return False
+ 
++    # --- PortMaster (Smok): paneles y barras ---
++    def _pm_bars(self):
++        widgets = gamewidget.getWidgets()
++        return widgets["menubar1"], widgets["box2"]
++
++    def _pm_toggle_bars(self, show=None):
++        menubar, box2 = self._pm_bars()
++        visible = menubar.get_visible()
++        target = (not visible) if show is None else show
++        if target:
++            menubar.show()
++            box2.show()
++        else:
++            menubar.hide()
++            box2.hide()
++        return target
++
++    # --- PortMaster v1.3: foco, botones, panel y pausa ---
++    def _pm_welcome_controls(self):
++        try:
++            from pychess.widgets.TaskerManager import new_game_tasker
++
++            w = new_game_tasker.widgets
++            controls = [
++                w["colorDock"].get_child(),
++                w["opponentDock"].get_child(),
++                w["skillSlider"],
++                w["startButton"],
++                getattr(new_game_tasker, "onlineButton", None),
++                w["opendialog1"],
++            ]
++        except Exception:
++            return []
++        return [
++            c
++            for c in controls
++            if c is not None
++            and c.get_visible()
++            and c.get_sensitive()
++        ]
++
++    def _pm_focus_cycle(self, window, step):
++        """Cruceta arriba/abajo y L1/R1 fuera del tablero: recorrer
++        controles. En la bienvenida, orden fijo y visible."""
++        controls = self._pm_welcome_controls()
++        persp = perspective_manager.current_perspective
++        if controls and (persp is None or persp.name == "welcome"):
++            focus = window.get_focus()
++            current = None
++            for c in controls:
++                if focus is c or (focus is not None and focus.is_ancestor(c)):
++                    current = c
++                    break
++            if current is not None:
++                idx = (controls.index(current) + step) % len(controls)
++            else:
++                idx = 0 if step > 0 else len(controls) - 1
++            controls[idx].grab_focus()
++            return True
++        direction = (
++            Gtk.DirectionType.TAB_FORWARD
++            if step > 0
++            else Gtk.DirectionType.TAB_BACKWARD
++        )
++        return window.child_focus(direction)
++
++    def _pm_normalize_focus(self, focus):
++        widget = focus
++        while widget is not None:
++            if isinstance(
++                widget, (Gtk.ComboBox, Gtk.Scale, Gtk.SpinButton)
++            ):
++                return widget
++            widget = widget.get_parent()
++        return focus
++
++    def _pm_activate_focused(self, focus):
++        """A pulsa el control sombreado (Return no lo hace en GTK)."""
++        focus = self._pm_normalize_focus(focus)
++        if focus is None or not focus.get_sensitive():
++            return False
++        if isinstance(focus, Gtk.ComboBox):
++            focus.popup()
++            return True
++        if isinstance(focus, Gtk.Button):
++            focus.clicked()
++            return True
++        if isinstance(focus, Gtk.CheckButton):
++            focus.set_active(not focus.get_active())
++            return True
++        return False
++
++    def _pm_adjust_focused(self, focus, delta):
++        """Izquierda/derecha cambian el valor del control enfocado."""
++        focus = self._pm_normalize_focus(focus)
++        if isinstance(focus, Gtk.ComboBox):
++            model = focus.get_model()
++            count = len(model) if model is not None else 0
++            if count:
++                active = focus.get_active()
++                focus.set_active(min(max(active + delta, 0), count - 1))
++                return True
++            return False
++        if isinstance(focus, Gtk.Scale):
++            adj = focus.get_adjustment()
++            value = focus.get_value() + delta * adj.get_step_increment()
++            focus.set_value(
++                min(max(value, adj.get_lower()), adj.get_upper())
++            )
++            return True
++        if isinstance(focus, Gtk.SpinButton):
++            focus.spin(
++                Gtk.SpinType.STEP_FORWARD
++                if delta > 0
++                else Gtk.SpinType.STEP_BACKWARD,
++                1,
++            )
++            return True
++        return False
++
++    def _pm_sidepanels_visible(self):
++        try:
++            return bool(gamewidget.getWidgets()["show_sidepanels"].get_active())
++        except Exception:
++            return False
++
++    def _pm_set_sidepanels(self, show):
++        try:
++            item = gamewidget.getWidgets()["show_sidepanels"]
++        except Exception:
++            return
++        if bool(item.get_active()) != bool(show):
++            item.set_active(bool(show))
++
++    def _pm_in_sidepanel(self, focus):
++        if focus is None:
++            return False
++        try:
++            panel = gamewidget.getWidgets()["sidepanels"]
++        except Exception:
++            return False
++        return focus is panel or focus.is_ancestor(panel)
++
++    def _pm_panel_key(self, step):
++        """En partida: L1 muestra/oculta panel; R1 entra en el panel
++        (foco) o lo muestra si estaba oculto. B vuelve al tablero."""
++        if step < 0:
++            self._pm_set_sidepanels(not self._pm_sidepanels_visible())
++            return
++        if not self._pm_sidepanels_visible():
++            self._pm_set_sidepanels(True)
++        try:
++            panel = gamewidget.getWidgets()["sidepanels"]
++        except Exception:
++            return
++        panel.child_focus(Gtk.DirectionType.TAB_FORWARD)
++
++    def _pm_pause_toggle(self, gmwidg):
++        try:
++            if gmwidg.gamemodel.status == RUNNING:
++                gmwidg.gamemodel.pause()
++                gmwidg.showMessage("Pausa: reloj parado. Start reanuda.")
++            elif gmwidg.gamemodel.status == PAUSED:
++                gmwidg.gamemodel.resume()
++                gmwidg.showMessage("Partida reanudada.")
++        except Exception as err:
++            log.warning(f"PortMaster pause failed: {err}")
++
++    def _pm_cycle_notebook(self, notebook, step):
++        if notebook is None or notebook.get_n_pages() < 2:
++            return False
++        pages = []
++        for i in range(notebook.get_n_pages()):
++            child = notebook.get_nth_page(i)
++            label = notebook.get_tab_label(child)
++            if child.get_visible() and (label is None or label.get_visible()):
++                pages.append(i)
++        if len(pages) < 2:
++            return False
++        current = notebook.get_current_page()
++        idx = pages.index(current) if current in pages else 0
++        notebook.set_current_page(pages[(idx + step) % len(pages)])
++        return True
++
++    def _pm_cycle_main_tabs(self, step):
++        # Pestanas principales = perspectivas (Bienvenida/Partidas/ICS).
++        # Cambiar solo la pagina del notebook no actualiza el boton
++        # sombreado: hay que activar la perspectiva.
++        names = [
++            name
++            for name in ("welcome", "games", "fics")
++            if name in perspective_manager.perspectives
++            and perspective_manager.perspectives[name][1].get_visible()
++        ]
++        if len(names) < 2:
++            return False
++        current = perspective_manager.current_perspective
++        current_name = current.name if current is not None else "welcome"
++        idx = names.index(current_name) if current_name in names else 0
++        nxt = names[(idx + step) % len(names)]
++        perspective_manager.activate_perspective(nxt)
++        if nxt == "welcome":
++            controls = self._pm_welcome_controls()
++            for control in controls:
++                if control.get_name() == "startButton":
++                    control.grab_focus()
++                    break
++        return True
++
++    def _pm_cycle_panel_tabs(self, step):
++        try:
++            panel = gamewidget.getWidgets()["sidepanels"]
++        except Exception:
++            return False
++        notebooks = []
++
++        def walk(widget):
++            if isinstance(widget, Gtk.Notebook) and widget.get_visible():
++                notebooks.append(widget)
++            if isinstance(widget, Gtk.Container):
++                for child in widget.get_children():
++                    walk(child)
++
++        walk(panel)
++        focus = gamewidget.getWidgets()["main_window"].get_focus()
++        notebooks.sort(
++            key=lambda nb: 0
++            if focus is not None and focus.is_ancestor(nb)
++            else 1
++        )
++        for notebook in notebooks:
++            if self._pm_cycle_notebook(notebook, step):
++                return True
++        return False
++
++    def _pm_cycle_panel(self, step):
++        self._pm_panel_key(step)
++
+     def on_recent_game_activated(self, uri):
+         if isinstance(uri, str):
+             path = url2pathname(uri)
+@@ -625,7 +1012,40 @@
+     def do_activate(self):
+         # asyncio.create_task(self.print_tasks())
+         self.add_window(self.window)
++        # PortMaster (Smok): tema compacto para 640x480 y ventana fija.
++        try:
++            css = Gtk.CssProvider()
++            css.load_from_data(
++                b"* { font-size: 12px; }"
++                b"menubar, toolbar { padding: 0px; }"
++                b"button { padding: 2px 6px; min-height: 22px; }"
++                b"combobox button { min-height: 26px; }"
++                b"scale { min-height: 22px; }"
++                b"notebook tab { padding: 2px 6px; }"
++                # v1.3: foco bien visible en consola (que se vea que
++                # boton va a pulsar A).
++                b"button:focus, combobox:focus, scale:focus, "
++                b"checkbutton:focus, radiobutton:focus, spinbutton:focus "
++                b"{ outline: 3px solid #f5c518; outline-offset: -3px; "
++                b"box-shadow: inset 0 0 0 2px #f5c518; }"
++            )
++            Gtk.StyleContext.add_provider_for_screen(
++                Gdk.Screen.get_default(),
++                css,
++                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
++            )
++        except Exception as err:
++            log.warning(f"PortMaster CSS failed: {err}")
++        self.window.set_default_size(640, 480)
++        self.window.resize(640, 480)
+         self.window.show_all()
++        # PortMaster: foco inicial en "Empezar partida" (A arranca).
++        try:
++            from pychess.widgets.TaskerManager import new_game_tasker
++
++            new_game_tasker.widgets["startButton"].grab_focus()
++        except Exception as err:
++            log.warning(f"PortMaster start focus failed: {err}")
+         gamewidget.getWidgets()["player_rating1"].hide()
+         gamewidget.getWidgets()["leave_fullscreen1"].hide()
+ 
+@@ -662,12 +1082,17 @@
+         conf.DEFAULTS["General"]["lightcolour"] = LIGHT
+         conf.DEFAULTS["General"]["darkcolour"] = DARK
+ 
+-        self.splash.destroy()
++        if self.splash is not None:
++            self.splash.destroy()
+ 
+     def on_gmwidg_created(self, gamehandler, gmwidg):
+         log.debug("GladeHandlers.on_gmwidg_created: starting")
+         # Bring playing window to the front
+         gamewidget.getWidgets()["main_window"].present()
++        # PortMaster (Smok): tablero casi a pantalla completa; las barras
++        # vuelven con Start (F8) o Select (F9). Cursor de casilla visible.
++        self.glade_handlers._pm_toggle_bars(show=False)
++        gmwidg.board.pad_show_cursor()
+ 
+         self.loaded_cids[gmwidg.gamemodel] = gmwidg.gamemodel.connect(
+             "game_loaded", self.update_recent
+@@ -733,9 +1158,11 @@
+             "key-press-event", self.glade_handlers.on_window_key_press
+         )
+ 
+-        uistuff.keepWindowSize(
+-            "main", widgets["main_window"], None, uistuff.POSITION_GOLDEN
+-        )
++        # PortMaster (Smok): ventana fija al panel 640x480, sin
++        # restaurar tamano/posicion de escritorio.
++        widgets["main_window"].set_default_size(640, 480)
++        widgets["main_window"].resize(640, 480)
++        widgets["main_window"].move(0, 0)
+ 
+         # To get drag in the whole window, we add it to the menu and the
+         # background. If it can be gotten to work, the drag_dest_set_proxy
+@@ -786,8 +1213,7 @@
+ 
+         widgets["load_recent_game1"].set_submenu(recent_menu)
+ 
+-        if conf.get("autoLogin"):
+-            internet_game_tasker.connectClicked(None)
++        # PortMaster: sin login automatico FICS (boton Online en bienvenida).
+ 
+     def website(self, clb, link):
+         webbrowser.open(link)
+@@ -804,6 +1230,13 @@
+             elif persp == Games:
+                 perspective.connect("gmwidg_created", self.on_gmwidg_created)
+ 
++        # PortMaster v1.2: fuera pestañas recortadas (base de datos /
++        # aprender) para simplificar la ventana en consola.
++        for _name in ("database", "learn"):
++            try:
++                perspective_manager.perspectives[_name][1].hide()
++            except Exception:
++                pass
+         newimage = get_pixbuf("glade/new24.png")
+         new_button = Gtk.ToolButton.new(Gtk.Image.new_from_pixbuf(newimage))
+         new_button.set_tooltip_text(_("New Game"))
+--- a/lib/pychess/Players/engineList.py
++++ b/lib/pychess/Players/engineList.py
+@@ -11,7 +11,9 @@
+ cpu = get_cpu()
+ 
+ # List of known interpreters
+-PYTHONBIN = sys.executable.split("/")[-1]
++# PortMaster: el lanzador pone un wrapper "python3" en PATH que
++# entra por el loader+glibc empaquetados (sys.executable seria el loader).
++PYTHONBIN = os.environ.get("PYCHESS_PYTHONBIN", sys.executable.split("/")[-1])
+ VM = namedtuple("VM", "name, ext, args")
+ VM_LIST = [
+     VM("node", ".js", None),
+--- a/lib/pychess/System/gstreamer.py
++++ b/lib/pychess/System/gstreamer.py
+@@ -102,6 +102,50 @@
+             log.error("ERROR: GStreamer failed to play %s" % path)
+ 
+ 
++class AplayPlayer(Player):
++    # PortMaster (Smok): sin GStreamer en el paquete. Reproduce los
++    # .wav con el aplay del firmware (ALSA), con el entorno limpio de
++    # LD_LIBRARY_PATH para no contaminar binarios del sistema con la
++    # glibc empaquetada. Si no hay aplay, silencio sin tumbar el juego.
++    def __init__(self):
++        super().__init__()
++        import shutil
++
++        self.aplay = shutil.which("aplay") or (
++            "/usr/bin/aplay" if os.path.exists("/usr/bin/aplay") else None
++        )
++        self.ready = self.aplay is not None
++        self._proc = None
++
++    def play(self, uri):
++        if not self.ready:
++            return
++        path = url2pathname(uri[5:])
++        if path.endswith(".ogg") and os.path.isfile(path[:-4] + ".wav"):
++            path = path[:-4] + ".wav"
++        if not os.path.isfile(path):
++            return
++        try:
++            import subprocess
++
++            if self._proc is not None and self._proc.poll() is None:
++                self._proc.terminate()
++            env = {
++                k: v
++                for k, v in os.environ.items()
++                if k not in ("LD_LIBRARY_PATH", "LD_PRELOAD")
++            }
++            self._proc = subprocess.Popen(
++                [self.aplay, "-q", path],
++                stdout=subprocess.DEVNULL,
++                stderr=subprocess.DEVNULL,
++                env=env,
++            )
++        except Exception as err:
++            log.error(f"AplayPlayer failed: {err}")
++            self.ready = False
++
++
+ _sound_player = None
+ 
+ 
+@@ -110,10 +154,14 @@
+     global _sound_player
+ 
+     if _sound_player is None:
+-        if os.environ.get("PYCHESS_UNITTEST"):
++        if os.environ.get("PYCHESS_UNITTEST") or os.environ.get(
++            "PYCHESS_AUDIO"
++        ) == "dummy":
+             _sound_player = Player()
+         elif sys.platform == "win32":
+             _sound_player = WinsoundPlayer()
+         else:
+             _sound_player = GstPlayer()
++            if not _sound_player.ready:
++                _sound_player = AplayPlayer()
+     return _sound_player
+--- a/lib/pychess/ic/ICLogon.py
++++ b/lib/pychess/ic/ICLogon.py
+@@ -350,20 +350,7 @@
+ 
+     def onHelperConnectionError(self, connection, error):
+         if self.helperconn is not None:
+-            dialog = Gtk.MessageDialog(
+-                mainwindow(),
+-                type=Gtk.MessageType.QUESTION,
+-                buttons=Gtk.ButtonsType.YES_NO,
+-            )
+-            dialog.set_markup(_("Guest logins disabled by FICS server"))
+-            text = (
+-                "PyChess can maintain users status and games list only if it changes\n\
+-            'open', 'gin' and 'availinfo' user variables.\n\
+-            Do you enable to set these variables on?"
+-            )
+-            dialog.format_secondary_text(text)
+-            response = dialog.run()
+-            dialog.destroy()
++            response = Gtk.ResponseType.YES  # PortMaster: sin modal de raton
+ 
+             self.helperconn.cancel()
+             self.helperconn.close()
+@@ -379,6 +366,11 @@
+ 
+     def onConnected(self, connection):
+         self.main_connected_event.set()
++        try:
++            connection.client.write("set tell 0")
++            connection.client.write("set shout 0")
++        except Exception:
++            pass
+         self.lounge = perspective_manager.get_perspective("fics")
+         self.lounge.open_lounge(connection, self.helperconn, self.host)
+         self.hide()
+--- a/lib/pychess/perspectives/games/annotationPanel.py
++++ b/lib/pychess/perspectives/games/annotationPanel.py
+@@ -1501,6 +1501,8 @@
+ 
+     def __movestr(self, board):
+         move = board.lastMove
++        if move is None:
++            return ""
+         if self.fan:
+             movestr = toFAN(board.prev, move)
+         else:
+--- a/lib/pychess/perspectives/learn/LessonsPanel.py
++++ b/lib/pychess/perspectives/learn/LessonsPanel.py
+@@ -23,7 +23,9 @@
+ 
+ 
+ LESSONS = []
+-for elem in sorted(os.listdir(path=addDataPrefix("learn/lessons/"))):
++# PortMaster POC: datos learn recortados; lista vacia si no estan.
++_lessons_dir = addDataPrefix("learn/lessons/")
++for elem in sorted(os.listdir(_lessons_dir)) if os.path.isdir(_lessons_dir) else []:
+     if elem.startswith("lichess_study") and elem.endswith(".pgn"):
+         title = elem.replace("beta-lichess-practice-", "")
+         title = title[14 : title.find("_by_")].replace("-", " ").capitalize()
+--- a/lib/pychess/perspectives/learn/PuzzlesPanel.py
++++ b/lib/pychess/perspectives/learn/PuzzlesPanel.py
+@@ -40,7 +40,8 @@
+ puzzles1 = []
+ puzzles2 = []
+ puzzles3 = []
+-puzzle_files = sorted(os.listdir(path=addDataPrefix("learn/puzzles/")))
++_puzzles_dir = addDataPrefix("learn/puzzles/")
++puzzle_files = sorted(os.listdir(_puzzles_dir)) if os.path.isdir(_puzzles_dir) else []
+ for elem in puzzle_files:
+     if elem.startswith("lichess_study") and elem.endswith(".pgn"):
+         if elem[14:31] == "lichess-practice-":
+--- a/lib/pychess/widgets/BoardControl.py
++++ b/lib/pychess/widgets/BoardControl.py
+@@ -128,6 +128,9 @@
+ 
+         self.pre_arrow_from = None
+         self.pre_arrow_to = None
++        # PortMaster (Smok): cursor de casilla para jugar solo con mando.
++        # Se dibuja con el mismo resaltado "hover" del raton.
++        self.pad_cursor = Cord(4, 1)  # e2
+ 
+     def _del(self):
+         self.view.disconnect(self.view_cid)
+@@ -631,6 +634,52 @@
+     def leave_notify(self, widget, event):
+         return self.currentState.leave(event.x, event.y)
+ 
++    # --- PortMaster (Smok): controles de mando sobre el tablero ---
++    def pad_show_cursor(self):
++        self.view.hover = self.pad_cursor
++        self.view.redrawCanvas()
++
++    def pad_move(self, dx, dy):
++        """Cruceta: mueve el cursor una casilla (segun orientacion visual)."""
++        if self.view.rotation:
++            dx, dy = -dx, -dy
++        x = min(max(self.pad_cursor.x + dx, 0), self.FILES - 1)
++        y = min(max(self.pad_cursor.y + dy, 0), self.RANKS - 1)
++        self.pad_cursor = Cord(x, y)
++        self.pad_show_cursor()
++        return True
++
++    def _pad_point(self, cord):
++        xc_loc, yc_loc, square, side = self.view.square
++        x_loc = xc_loc + (cord.x + 0.5) * side
++        y_loc = yc_loc + (self.RANKS - cord.y - 0.5) * side
++        return self.view.matrix.transform_point(x_loc, y_loc)
++
++    def pad_activate(self):
++        """Boton A fisico: elige pieza / mueve a la casilla del cursor.
++        Reutiliza la maquina de estados del raton (press+release en la
++        misma casilla = clic), asi promocion, premove y validacion son
++        exactamente las de upstream."""
++        x_loc, y_loc = self._pad_point(self.pad_cursor)
++        # press puede cambiar currentState (Normal->Active, etc.)
++        self.currentState.press(x_loc, y_loc, 1)
++        self.currentState.release(x_loc, y_loc)
++        self.pad_show_cursor()
++        return True
++
++    def pad_cancel(self):
++        """Boton B fisico: cancela la seleccion. True si habia algo."""
++        if self.view.selected is None and self.view.active is None:
++            return False
++        self.view.selected = None
++        self.view.active = None
++        self.view.dragged_piece = None
++        self.selected_last = None
++        self.setStateNormal()
++        self.view.startAnimation()
++        self.pad_show_cursor()
++        return True
++
+     def key_pressed(self, keyname):
+         if keyname in "PNBRQKMFSOox12345678abcdefgh":
+             self.keybuffer += keyname
+--- a/lib/pychess/widgets/BoardView.py
++++ b/lib/pychess/widgets/BoardView.py
+@@ -381,7 +381,11 @@
+ 
+     def playSound(self):
+         # Play sounds
+-        if self.model.players and self.model.status != WAITING_TO_START:
++        if (
++            self.shown > 0
++            and self.model.players
++            and self.model.status != WAITING_TO_START
++        ):
+             boardA = self.model.getBoardAtPly(self.shown - 1, self.shown_variation_idx)
+             boardB = self.model.getBoardAtPly(self.shown, self.shown_variation_idx)
+             move = self.model.getMoveAtPly(self.shown - 1, self.shown_variation_idx)
+--- a/lib/pychess/widgets/TaskerManager.py
++++ b/lib/pychess/widgets/TaskerManager.py
+@@ -25,16 +25,11 @@
+     ENDGAME,
+ )
+ from pychess.Variants import variants
+-from pychess.ic import ICLogon
+ from pychess.widgets import newGameDialog
+ from pychess.widgets.Background import giveBackground
+ from pychess.widgets.RecentChooser import recent_manager, recent_menu
+ from pychess.perspectives import perspective_manager
+ from pychess.perspectives.games import get_open_dialog
+-from pychess.perspectives.learn.LecturesPanel import LECTURES, start_lecture_from
+-from pychess.perspectives.learn.EndgamesPanel import ENDGAMES, start_endgame_from
+-from pychess.perspectives.learn.LessonsPanel import LESSONS, start_lesson_from
+-from pychess.perspectives.learn.PuzzlesPanel import PUZZLES, start_puzzle_from
+ 
+ 
+ class TaskerManager(Gtk.Table):
+@@ -231,6 +226,47 @@
+ 
+         widgets["startButton"].connect("clicked", self.startClicked)
+         self.widgets["opendialog1"].connect("clicked", self.openDialogClicked)
++        # PortMaster v1.2 (Smok): online FICS como invitado desde la
++        # bienvenida, sin pasar por el dialogo de escritorio completo.
++        online = Gtk.Button(label="Online FICS (invitado)")
++        online.set_name("onlineButton")
++        online.set_tooltip_text("Jugar online en freechess.org sin cuenta")
++        online.connect("clicked", self.onlineClicked)
++        parent = widgets["startButton"].get_parent()
++        if parent is not None:
++            parent.pack_start(online, False, False, 4)
++            online.show()
++        self.onlineButton = online
++
++    def onlineClicked(self, button):
++        from pychess.ic import ICLogon
++
++        if ICLogon.dialog is None:
++            ICLogon.dialog = ICLogon.ICLogon()
++        dialog = ICLogon.dialog
++        w = dialog.widgets
++        # Invitado: nombre libre, sin contrasena ni cuenta.
++        w["logOnAsGuest"].set_active(True)
++        w["nameEntry"].set_text("")  # GuestXXXX aleatorio
++        w["nameEntry"].set_sensitive(False)
++        w["hostEntry"].set_text("freechess.org")
++        w["portsEntry"].set_text("5000")
++        w["timesealCheck"].set_active(True)
++        # Pantalla simple 640x480: fuera avanzado de escritorio.
++        for name in ("hostEntry", "portsEntry", "timesealCheck",
++                     "createNewButton", "label102", "label104",
++                     "passwordLabel", "passEntry"):
++            try:
++                w[name].hide()
++            except Exception:
++                pass
++        try:
++            w["fics_logon"].resize(520, 360)
++        except Exception:
++            pass
++        ICLogon.run()
++        # Un solo toque: conecta ya como invitado.
++        dialog.onConnectClicked(None)
+ 
+     def __initPlayerCombo(self, discoverer, widgets):
+         combo = self.playerCombo
+@@ -532,10 +568,9 @@
+                 recent_manager.remove_item(uri)
+ 
+ 
+-new_game_tasker, internet_game_tasker, database_tasker, learn_tasker = (
+-    NewGameTasker(),
+-    InternetGameTasker(),
+-    DatabaseTasker(),
+-    LearnTasker(),
+-)
+-tasker.packTaskers(new_game_tasker, database_tasker, internet_game_tasker, learn_tasker)
++# PortMaster (Smok) POC: la bienvenida a 640x480 solo muestra la tarea
++# de nueva partida (color, rival, nivel, empezar). Internet/base de
++# datos/aprendizaje no se instancian en esta POC.
++new_game_tasker = NewGameTasker()
++internet_game_tasker = database_tasker = learn_tasker = None
++tasker.packTaskers(new_game_tasker)
+--- a/lib/pychess/widgets/newGameDialog.py
++++ b/lib/pychess/widgets/newGameDialog.py
+@@ -19,13 +19,19 @@
+     gi.require_version("Gtk", "3.0")
+     from gi.repository import Gdk, Gtk, GLib, GObject
+ 
++except Exception:
++    print("Failed to import required gi module version")
++    sys.exit(1)
++
++# PortMaster (Smok): GtkSource solo daba resaltado PGN en "Enter Game";
++# sin el, se usa Gtk.TextView (ver EnterNotationExtension).
++try:
+     gi.require_version("GtkSource", "4")
+     from gi.repository import GtkSource
+ 
+     GtkSource.init()
+ except Exception:
+-    print("Failed to import required gi module version")
+-    sys.exit(1)
++    GtkSource = None
+ 
+ from pychess.Utils.IconLoader import load_icon, get_pixbuf
+ from pychess.Utils.GameModel import GameModel
+@@ -346,6 +352,106 @@
+         # it on respond
+         cls.widgets["newgamedialog"].connect("delete_event", lambda *a: True)
+ 
++        # PortMaster v1.3 (Smok): mando en el dialogo. A (Return) pulsa
++        # el boton sombreado, B (Escape) cancela siempre, cruceta
++        # arriba/abajo y L1/R1 recorren controles, izquierda/derecha
++        # cambian el valor enfocado.
++        def on_dialog_key(dialog, event):
++            key = Gdk.keyval_name(event.keyval)
++            focus = dialog.get_focus()
++            widget = focus
++            while widget is not None:
++                if isinstance(widget, (Gtk.ComboBox, Gtk.Scale, Gtk.SpinButton)):
++                    focus = widget
++                    break
++                widget = widget.get_parent()
++            if key == "Escape":
++                dialog.response(Gtk.ResponseType.CANCEL)
++                return True
++            if key in ("Page_Up", "Page_Down"):
++                # L2/R2: pestanas del dialogo si las hay.
++                step = -1 if key == "Page_Up" else 1
++                notebooks = []
++
++                def walk(widget):
++                    if isinstance(widget, Gtk.Notebook) and widget.get_visible():
++                        notebooks.append(widget)
++                    if isinstance(widget, Gtk.Container):
++                        for child in widget.get_children():
++                            walk(child)
++
++                walk(dialog)
++                for notebook in notebooks:
++                    if notebook.get_n_pages() > 1:
++                        notebook.set_current_page(
++                            (notebook.get_current_page() + step)
++                            % notebook.get_n_pages()
++                        )
++                        return True
++                return dialog.child_focus(
++                    Gtk.DirectionType.TAB_BACKWARD
++                    if step < 0
++                    else Gtk.DirectionType.TAB_FORWARD
++                )
++            if key in ("Up", "KP_Up", "F6"):
++                return dialog.child_focus(Gtk.DirectionType.TAB_BACKWARD)
++            if key in ("Down", "KP_Down", "F7"):
++                return dialog.child_focus(Gtk.DirectionType.TAB_FORWARD)
++            if key in ("Left", "KP_Left", "Right", "KP_Right"):
++                delta = -1 if key in ("Left", "KP_Left") else 1
++                if isinstance(focus, Gtk.ComboBox) and focus.get_model():
++                    focus.set_active(
++                        min(
++                            max(focus.get_active() + delta, 0),
++                            len(focus.get_model()) - 1,
++                        )
++                    )
++                    return True
++                if isinstance(focus, Gtk.Scale):
++                    adj = focus.get_adjustment()
++                    focus.set_value(
++                        min(
++                            max(
++                                focus.get_value()
++                                + delta * adj.get_step_increment(),
++                                adj.get_lower(),
++                            ),
++                            adj.get_upper(),
++                        )
++                    )
++                    return True
++                if isinstance(focus, Gtk.SpinButton):
++                    focus.spin(
++                        Gtk.SpinType.STEP_FORWARD
++                        if delta > 0
++                        else Gtk.SpinType.STEP_BACKWARD,
++                        1,
++                    )
++                    return True
++                return dialog.child_focus(
++                    Gtk.DirectionType.TAB_BACKWARD
++                    if delta < 0
++                    else Gtk.DirectionType.TAB_FORWARD
++                )
++            if key in ("Return", "KP_Enter", "space"):
++                if isinstance(focus, Gtk.ComboBox):
++                    focus.popup()
++                    return True
++                if isinstance(focus, Gtk.Button):
++                    focus.clicked()
++                    return True
++                if isinstance(focus, Gtk.CheckButton):
++                    focus.set_active(not focus.get_active())
++                    return True
++            return False
++
++        cls.widgets["newgamedialog"].connect("key-press-event", on_dialog_key)
++        cls.widgets["newgamedialog"].connect_after(
++            "show",
++            lambda dialog: (dialog.present(), dialog.child_focus(
++                Gtk.DirectionType.TAB_FORWARD)),
++        )
++
+     @classmethod
+     def __initTimeRadio(cls, id, radiobutton, configImage, defmin, defgain, defmoves):
+         minSpin = Gtk.SpinButton()
+@@ -1307,8 +1413,12 @@
+         cls.widgets["imageButtonDock"].add(cls.ib)
+         cls.ib.show()
+ 
+-        cls.sourcebuffer = GtkSource.Buffer()
+-        sourceview = GtkSource.View.new_with_buffer(cls.sourcebuffer)
++        if GtkSource is not None:
++            cls.sourcebuffer = GtkSource.Buffer()
++            sourceview = GtkSource.View.new_with_buffer(cls.sourcebuffer)
++        else:
++            cls.sourcebuffer = Gtk.TextBuffer()
++            sourceview = Gtk.TextView.new_with_buffer(cls.sourcebuffer)
+         sourceview.set_tooltip_text(_("Type or paste PGN game or FEN positions here"))
+         cls.widgets["scrolledwindow6"].add(sourceview)
+         sourceview.show()
+@@ -1317,6 +1427,8 @@
+         sourceview.set_insert_spaces_instead_of_tabs(True)
+         sourceview.set_wrap_mode(Gtk.WrapMode.WORD)
+ 
++        if GtkSource is None:
++            return
+         man = GtkSource.LanguageManager()
+         # Init new version
+         if hasattr(man.props, "search_path"):
+--- a/lib/pychess/widgets/preferencesDialog.py
++++ b/lib/pychess/widgets/preferencesDialog.py
+@@ -464,7 +464,7 @@
+ # Sound initing
+ 
+ # Setup default sounds
+-EXT = "wav" if sys.platform == "win32" else "ogg"
++EXT = "wav"  # PortMaster: aplay/ALSA, sin GStreamer
+ 
+ for i in range(COUNT_OF_SOUNDS):
+     if not conf.hasKey("soundcombo%d" % i):
+--- a/pychess
++++ b/pychess
+@@ -14,8 +14,11 @@
+ ):
+     sys.path = [os.path.join(this_dir, "lib")] + sys.path
+ 
+-# Create splash screen
++# Create splash screen (PortMaster: PYCHESS_NO_SPLASH=1 lo salta)
++splash = None
+ try:
++    if os.environ.get("PYCHESS_NO_SPLASH"):
++        raise RuntimeError("splash disabled")
+     import gi
+ 
+     gi.require_version("Gtk", "3.0")
+@@ -69,7 +72,7 @@
+     gi.require_version("GdkPixbuf", "2.0")
+     gi.require_version("GObject", "2.0")
+     gi.require_version("Gtk", "3.0")
+-    gi.require_version("GtkSource", "4")
++    # PortMaster: GtkSource opcional (recorte); ver newGameDialog.
+     gi.require_version("Pango", "1.0")
+     gi.require_version("PangoCairo", "1.0")
+     gi.require_version("Rsvg", "2.0")
