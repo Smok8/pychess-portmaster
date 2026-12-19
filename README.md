@@ -4,7 +4,12 @@ Ajedrez libre en español y solo con mando: local contra el motor integrado y on
 Port de **Smok**, publicado como experimental en https://t.me/smok008/398 para consolas PortMaster aarch64 (diseñado para
 RG40XX H: H700, Mali-G31, 1 GB RAM, 640×480, Knulli).
 
-![PyChess en PortMaster](screenshots/screenshot.png)
+![PyChess original](https://pychess.github.io/images/feature-1.png)
+
+📸 Captura del PyChess original enlazada de su
+[web oficial](https://pychess.github.io/about) (GPL-3.0). Las capturas
+reales del port a 640×480 van dentro del zip de la release
+(`cover.png` y `screenshot.png` en la raíz del paquete).
 
 - Juego oficial: https://pychess.github.io — código:
   https://github.com/pychess/pychess
@@ -100,7 +105,9 @@ Salir también desde el menú: Select → Partida → Quit.
 
 ## 🧠 El motor y el original
 
-Motor propio en Python, fuerza 1–20, libro de aperturas y base ECO.
+El motor es el integrado que trae PyChess de serie (upstream, en
+Python; no es un motor hecho para este port): fuerza 1–20, libro de
+aperturas y base ECO.
 PyChess trae variantes (Chess960, Crazyhouse, atómico…), pistas y
 análisis y, en el original, soporte UCI/CECP para motores como
 Stockfish. Online FICS como invitado probado en consola como

@@ -1,7 +1,7 @@
 # ♟️ PyChess v1.3.1 para PortMaster — EXPERIMENTAL
 
 Ajedrez completo en consola y en español: PyChess 1.2.0, partidas
-configurables (color, rival y fuerza 1–20), motor propio en Python
+configurables (color, rival y fuerza 1–20), motor integrado de PyChess (upstream, en Python)
 con libro de aperturas y base ECO, variantes (Chess960, Crazyhouse,
 atómico…) y online FICS como invitado (probado en consola como
 observador; jugar online por pulir).
