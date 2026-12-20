@@ -1,5 +1,10 @@
 # ♟️ PyChess para PortMaster v1.3.1 — EXPERIMENTAL
 
+📸 **Capturas del port (640×480):**
+
+![Tablero](screenshots/screenshot.png)
+![Portada](screenshots/cover.png)
+
 Ajedrez libre en español y solo con mando: local contra el motor integrado y online en FICS (freechess.org) como invitado.
 Port de **Smok**, publicado como experimental en https://t.me/smok008/398 para consolas PortMaster aarch64 (diseñado para
 RG40XX H: H700, Mali-G31, 1 GB RAM, 640×480, Knulli).
